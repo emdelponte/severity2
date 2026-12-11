@@ -1,4 +1,4 @@
-# Estimator2
+# Severity2
 
 A minimal, phone-first web app to estimate plant disease severity from a leaf image,
 part of the TraineR2 family.
