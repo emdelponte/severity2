@@ -31,6 +31,7 @@ button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px soli
 #splash p{margin:0;color:var(--mute);max-width:30ch}
 #enter{min-width:200px;min-height:52px;font-size:18px;border-radius:999px}
 #splashStatus{font-size:13px;min-height:1.4em}
+.credit{position:absolute;bottom:max(16px,env(safe-area-inset-bottom,0px));left:0;right:0;font-size:13px;color:var(--mute);letter-spacing:.01em}
 </style>
 <div id="splash" role="dialog" aria-label="SeverityAI">
   <svg viewBox="0 0 240 160" aria-hidden="true">
@@ -48,6 +49,7 @@ button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px soli
   <p>Disease severity from a leaf photo: select the leaf, tap the lesions, read the percentage.</p>
   <button class="primary" id="enter">Enter</button>
   <span class="note" id="splashStatus">Preparing the AI model…</span>
+  <small class="credit">Plant Disease Laboratory IDATA/UFV</small>
 </div>
 
 <style>
