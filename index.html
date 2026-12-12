@@ -398,12 +398,13 @@ function addSeed(x, y) {
 // ---------- AI leaf selection (SlimSAM through Transformers.js, runs in the browser) ----------
 const TJS_URL = window.SEVERITY2_TJS_URL || 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 const SAM_ID = 'Xenova/slimsam-77-uniform';
-let SAM = null, aiRemove = false, decoding = false, redecode = false;
+let SAM = null, SAMdev = '', aiRemove = false, decoding = false, redecode = false;
 
 function aiStatus(t) { $('aiStatus').textContent = t; $('aiStatus').hidden = !t || S.step !== 1 || S.leafMode !== 'ai'; }
 function aiFail(err) {
   console.warn(err);
-  aiStatus('The AI model could not be loaded (it needs internet and does not run inside the Claude preview). Use "By color".');
+  const msg = String(err && err.message || err).slice(0, 160);
+  aiStatus(`The AI model failed: ${msg}. It needs internet and does not run inside the Claude preview. Use "By color".`);
 }
 
 function loadSam() {
@@ -416,11 +417,14 @@ function loadSam() {
       if (p.status === 'progress' && p.total > 1e6) aiStatus(`Loading AI model… ${Math.round(p.progress)}% (first time only)`);
     };
     let model;
-    const dev = navigator.gpu ? 'webgpu' : 'wasm';
+    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+    const dev = navigator.gpu && !mobile ? 'webgpu' : 'wasm';
+    SAMdev = dev;
     try { model = await T.SamModel.from_pretrained(SAM_ID, { device: dev, progress_callback }); }
     catch (e) {
       if (dev === 'wasm') throw e;
       model = await T.SamModel.from_pretrained(SAM_ID, { device: 'wasm', progress_callback });
+      SAMdev = 'wasm';
     }
     const processor = await T.AutoProcessor.from_pretrained(SAM_ID);
     return { T, model, processor };
@@ -458,15 +462,29 @@ async function decode() {
       const rs = S.ai.inputs.reshaped_input_sizes[0];   // [height, width] of the resized image
       const input_points = new T.Tensor('float32', Float32Array.from(pts.flatMap((p) => [p.x / S.W * rs[1], p.y / S.H * rs[0]])), [1, 1, pts.length, 2]);
       const input_labels = new T.Tensor('int64', BigInt64Array.from(pts.map((p) => BigInt(p.label))), [1, 1, pts.length]);
+      const t0 = performance.now();
       const out = await model({ ...S.ai.emb, input_points, input_labels });
       const masks = await processor.post_process_masks(out.pred_masks, S.ai.inputs.original_sizes, S.ai.inputs.reshaped_input_sizes);
       if (token !== S.ai.token) continue;
       const sc = out.iou_scores.data, md = masks[0].data;
-      let best = 0; for (let i = 1; i < 3; i++) if (sc[i] > sc[best]) best = i;
+      const nm = Math.max(1, Math.round(md.length / S.N));
+      // coverage of each candidate mask; skip empty or whole-image masks
+      const cov = [];
+      for (let k = 0; k < nm; k++) { let c = 0; for (let i = k * S.N, e = i + S.N; i < e; i++) c += md[i] ? 1 : 0; cov.push(c / S.N); }
+      let best = -1;
+      for (let k = 0; k < nm; k++) if (cov[k] > 0.005 && cov[k] < 0.99 && (best < 0 || sc[k] > sc[best])) best = k;
+      console.log('Severity2 SAM', { device: SAMdev, scores: Array.from(sc), coverage: cov, dims: masks[0].dims, best });
+      if (best < 0) {
+        S.ai.mask = null; update();
+        aiStatus(`The model found no leaf at that point (masks: ${cov.map((c) => Math.round(c * 100) + '%').join(', ')}; ${SAMdev}). Tap nearer the center of the leaf, or use "By color".`);
+        continue;
+      }
       const m = new Uint8Array(S.N), off = best * S.N;
       for (let i = 0; i < S.N; i++) m[i] = md[off + i] ? 1 : 0;
       fillHoles(m); dropSpecks(m);
-      S.ai.mask = m; aiStatus('');
+      S.ai.mask = m;
+      let c = 0; for (let i = 0; i < S.N; i++) c += m[i];
+      aiStatus(`Leaf: ${Math.round(100 * c / S.N)}% of the image (${SAMdev}, ${((performance.now() - t0) / 1000).toFixed(1)} s). Tap again to add parts.`);
       update();
     } while (redecode);
   } finally { decoding = false; }
