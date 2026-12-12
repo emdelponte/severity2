@@ -23,6 +23,34 @@ button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px soli
 <body>
 
 <style>
+#splash{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px max(24px,env(safe-area-inset-left,0px));text-align:center;transition:opacity .35s ease}
+#splash.out{opacity:0;pointer-events:none}
+#splash svg{width:min(56vw,240px);height:auto}
+#splash h2{font:700 clamp(40px,11vw,56px)/1.05 "Space Grotesk",system-ui,sans-serif;margin:0;letter-spacing:-.02em}
+#splash h2 b{color:var(--leaf)}
+#splash p{margin:0;color:var(--mute);max-width:30ch}
+#enter{min-width:200px;min-height:52px;font-size:18px;border-radius:999px}
+#splashStatus{font-size:13px;min-height:1.4em}
+</style>
+<div id="splash" role="dialog" aria-label="SeverityAI">
+  <svg viewBox="0 0 240 160" aria-hidden="true">
+    <path d="M16 84 C60 18 170 10 226 70 C170 140 62 146 16 84Z" fill="#3f8a4c"/>
+    <path d="M16 84 C60 18 170 10 226 70 L226 70 C150 60 80 70 16 84Z" fill="#52a35e"/>
+    <path d="M20 84 Q120 74 224 70" stroke="#a9d6a0" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <g stroke="#a9d6a0" stroke-width="1.6" fill="none" stroke-linecap="round" opacity=".8">
+      <path d="M70 80 Q86 60 100 38"/><path d="M110 77 Q126 56 140 32"/><path d="M150 74 Q164 56 176 40"/>
+      <path d="M70 80 Q86 100 98 122"/><path d="M110 77 Q126 98 138 124"/><path d="M150 74 Q164 92 176 108"/>
+    </g>
+    <g fill="#e2711d"><circle cx="88" cy="58" r="8"/><circle cx="132" cy="102" r="10"/><circle cx="170" cy="58" r="6"/><circle cx="64" cy="100" r="5"/><circle cx="188" cy="92" r="5"/></g>
+    <g fill="none" stroke="#ff2fb3" stroke-width="2"><circle cx="132" cy="102" r="14"/></g>
+  </svg>
+  <h2>Severity<b>AI</b></h2>
+  <p>Disease severity from a leaf photo: select the leaf, tap the lesions, read the percentage.</p>
+  <button class="primary" id="enter">Enter</button>
+  <span class="note" id="splashStatus">Preparing the AI model…</span>
+</div>
+
+<style>
 .app{min-height:100%;max-width:1100px;margin:0 auto;display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:10px;padding:10px 16px 8px}
 h1{font:700 24px/1.05 "Space Grotesk",system-ui,sans-serif;margin:0;letter-spacing:-.01em;flex:1}
@@ -401,6 +429,7 @@ const TJS_URL = window.SEVERITYAI_TJS_URL || 'https://cdn.jsdelivr.net/npm/@hugg
 const SAM_ID = 'Xenova/slimsam-77-uniform';
 let SAM = null, SAMdev = '', aiRemove = false, decoding = false, redecode = false;
 
+function splashStatus(t) { const e = $('splashStatus'); if (e) e.textContent = t; }
 function aiStatus(t) { $('aiStatus').textContent = t; $('aiStatus').hidden = !t || S.step !== 1 || S.leafMode !== 'ai'; }
 function aiFail(err) {
   console.warn(err);
@@ -415,7 +444,10 @@ function loadSam() {
     const T = await import(TJS_URL);
     T.env.allowLocalModels = false;
     const progress_callback = (p) => {
-      if (p.status === 'progress' && p.total > 1e6) aiStatus(`Loading AI model… ${Math.round(p.progress)}% (first time only)`);
+      if (p.status === 'progress' && p.total > 1e6) {
+        aiStatus(`Loading AI model… ${Math.round(p.progress)}% (first time only)`);
+        splashStatus(`Preparing the AI model… ${Math.round(p.progress)}%`);
+      }
     };
     let model;
     const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
@@ -672,6 +704,16 @@ function sample() {
   g.restore();
   return c;
 }
+
+// splash: enter right away; the AI model downloads in the background meanwhile
+$('enter').onclick = () => {
+  $('splash').classList.add('out');
+  setTimeout(() => { $('splash').hidden = true; }, 400);
+};
+loadSam().then(
+  () => { splashStatus('AI model ready'); if (S.leafMode === 'ai' && !S.ai.emb) embed().catch(aiFail); },
+  () => splashStatus('AI model unavailable here; selection by color works')
+);
 
 setImage(sample(), 'sample-leaf');
 // open mid-use: background and one lesion already tapped

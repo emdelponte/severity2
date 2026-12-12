@@ -17,6 +17,9 @@ part of the TraineR2 family.
 
 Severity = lesion pixels ÷ leaf pixels.
 
+The app opens with a splash screen; while it is shown, the AI model starts downloading in
+the background, so it is usually ready by the time AI selection is used.
+
 Everything runs in the browser: images are never uploaded anywhere. Colors are compared
 in CIELAB with lightness weighted half, and the first tap in each step starts from an
 automatic (Otsu) threshold. Large images are scaled to at most 1200 px on the longest side.
