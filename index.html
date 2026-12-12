@@ -44,6 +44,10 @@ h1 b{color:var(--leaf)}
 .tabs button{min-height:36px;border:0;background:none;padding:0;color:var(--mute);border-bottom:2px solid transparent;border-radius:0}
 .tabs button[aria-pressed=true]{color:var(--ink);font-weight:600;border-bottom-color:var(--leaf)}
 .ins{font-size:17px;margin:0}
+.mode{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.mode button{border:0;border-radius:0;min-height:40px;font-size:15px;color:var(--mute);background:none}
+.mode button[aria-pressed=true]{background:var(--leaf);color:#fff;font-weight:600}
+#aiSign[aria-pressed=true]{border-color:#ff5a5a;color:#ff7a7a}
 input[type=range]{width:100%;height:44px;accent-color:var(--leaf);margin:0}
 .row{display:flex;gap:8px}
 .row>button{flex:1}
@@ -75,7 +79,15 @@ td button{min-height:32px;padding:0 8px;border:0;background:none;color:var(--mut
     <button id="s1" aria-pressed="true">1 Leaf</button>
     <button id="s2" aria-pressed="false">2 Lesions</button>
   </div>
+  <div class="mode" id="modeRow" role="group" aria-label="Leaf selection">
+    <button id="mColor" aria-pressed="true">By color</button>
+    <button id="mAI" aria-pressed="false">AI (tap the leaf)</button>
+  </div>
   <p class="ins" id="ins">Tap the background.</p>
+  <div class="row" id="aiRow" hidden>
+    <button id="aiSign" aria-pressed="false">Tap adds</button>
+  </div>
+  <p class="note" id="aiStatus" hidden></p>
   <input id="tol" type="range" min="1" max="80" step="0.5" value="20" aria-label="Threshold">
   <div class="row">
     <button id="undo">Undo</button>
@@ -105,7 +117,7 @@ td button{min-height:32px;padding:0 8px;border:0;background:none;color:var(--mut
 {
 const $ = (id) => document.getElementById(id);
 const vp = $('vp'), stage = $('stage'), base = $('base'), ov = $('ov');
-const bctx = base.getContext('2d'), octx = ov.getContext('2d');
+const bctx = base.getContext('2d', { willReadFrequently: true }), octx = ov.getContext('2d');
 const MAXDIM = 1600;
 
 // ---------- state ----------
@@ -113,8 +125,11 @@ const S = {
   W: 0, H: 0, N: 0, L: null, A: null, B: null, rgb: null,
   step: 1, seeds: { 1: [], 2: [] }, tol: { 1: 20, 2: 15 },
   min: { 1: null, 2: null }, leaf: null, les: null,
-  leafPx: 0, lesPx: 0, edge: true, con: false, name: 'sample'
+  leafPx: 0, lesPx: 0, edge: true, con: false, name: 'sample',
+  leafMode: 'color', ai: { pts: [], mask: null, inputs: null, emb: null, token: 0 }
 };
+window.severity2 = S;   // read-only handle for debugging in the console
+const hasLeaf = () => S.leafMode === 'ai' ? !!S.ai.mask : S.seeds[1].length > 0;
 let scale = 1, tx = 0, ty = 0, showOv = true, outline = false;
 
 // ---------- color ----------
@@ -144,8 +159,10 @@ function setImage(src, name) {
   Object.assign(S, { W, H, N: W * H, rgb: d, name: name || 'sample' });
   [S.L, S.A, S.B] = toLab(d, S.N);
   S.seeds = { 1: [], 2: [] }; S.min = { 1: null, 2: null };
+  S.ai = { pts: [], mask: null, inputs: null, emb: null, token: S.ai.token + 1 };
   S.leaf = new Uint8Array(S.N); S.les = new Uint8Array(S.N);
   layout(); resetView(); setStep(1); update();
+  if (S.leafMode === 'ai') embed().catch(aiFail);
 }
 
 $('file').addEventListener('change', async (e) => {
@@ -235,6 +252,11 @@ function dropSpecks(m) {
 }
 
 function computeLeaf() {
+  if (S.leafMode === 'ai') {
+    if (S.ai.mask) S.leaf.set(S.ai.mask); else S.leaf.fill(0);
+    let c = 0; for (let i = 0; i < S.N; i++) c += S.leaf[i];
+    S.leafPx = c; return;
+  }
   const m = S.min[1], N = S.N;
   if (!m) { S.leaf.fill(0); S.leafPx = 0; return; }
   const t = S.tol[1], cand = new Uint8Array(N);
@@ -268,11 +290,11 @@ function computeLes() {
 function draw() {
   const id = octx.createImageData(S.W, S.H), o = new Uint32Array(id.data.buffer);
   if (showOv) {
-    const BG1 = 0x991e1208, BG2 = 0xc8100c0a, LES = 0xd2b32fff, EDGE = 0xffb32fff; // ABGR, little-endian
-    const hasLeaf = S.seeds[1].length > 0, W = S.W, les = S.les;
+    const BG1 = 0xbb1e1208, BG2 = 0xc8100c0a, LES = 0xd2b32fff, EDGE = 0xffb32fff; // ABGR, little-endian
+    const leafOn = hasLeaf(), W = S.W, les = S.les;
     const lines = outline && S.step === 2;
     for (let i = 0; i < S.N; i++) {
-      if (!hasLeaf) continue;
+      if (!leafOn) continue;
       if (!S.leaf[i]) o[i] = S.step === 1 ? BG1 : BG2;
       else if (S.step === 2 && les[i] && !lines) o[i] = LES;
     }
@@ -291,9 +313,10 @@ function draw() {
   octx.putImageData(id, 0, 0);
   if (showOv && S.step < 3) {
     const r = Math.max(4, 9 * S.W / (vp.clientWidth * scale));
-    for (const s of S.seeds[S.step]) {
+    const marks = S.step === 1 && S.leafMode === 'ai' ? S.ai.pts : S.seeds[S.step];
+    for (const s of marks) {
       octx.beginPath(); octx.arc(s.x, s.y, r, 0, 7);
-      octx.lineWidth = r / 3; octx.strokeStyle = '#fff'; octx.stroke();
+      octx.lineWidth = r / 3; octx.strokeStyle = s.label === 0 ? '#ff5a5a' : '#fff'; octx.stroke();
       octx.lineWidth = r / 6; octx.strokeStyle = '#000'; octx.stroke();
     }
   }
@@ -320,13 +343,19 @@ function update(what) {
 // ---------- steps ----------
 const INS = {
   1: 'Tap the background. Slide until only the leaf is clear.',
+  ai: 'Tap the leaf. Tap again to add missing parts.',
   2: 'Tap a lesion. Slide until pink covers the lesions.'
 };
 function setStep(k) {
   S.step = k;
   $('outl').hidden = k !== 2;
   ['s1', 's2'].forEach((id, i) => $(id).setAttribute('aria-pressed', String(i + 1 === k)));
-  $('ins').textContent = INS[k];
+  const ai = k === 1 && S.leafMode === 'ai';
+  $('ins').textContent = ai ? INS.ai : INS[k];
+  $('modeRow').hidden = k !== 1;
+  $('aiRow').hidden = !ai;
+  $('aiStatus').hidden = !ai || !$('aiStatus').textContent;
+  $('tol').hidden = ai;
   $('tol').value = S.tol[k];
   $('next').textContent = k === 1 ? 'Next' : 'Save';
   readout(); draw();
@@ -345,12 +374,19 @@ $('auto').onclick = () => {
   $('tol').value = S.tol[k];
   update(k === 2 ? 'les' : undefined);
 };
-$('undo').onclick = () => { S.seeds[S.step].pop(); rebuildMin(S.step); update(S.step === 2 ? 'les' : undefined); };
+$('undo').onclick = () => {
+  if (S.step === 1 && S.leafMode === 'ai') { S.ai.pts.pop(); decode().catch(aiFail); return; }
+  S.seeds[S.step].pop(); rebuildMin(S.step); update(S.step === 2 ? 'les' : undefined);
+};
 $('edge').onchange = (e) => { S.edge = e.target.checked; update(); };
 $('con').onchange = (e) => { S.con = e.target.checked; update('les'); };
 
 function addSeed(x, y) {
   const k = S.step;
+  if (k === 1 && S.leafMode === 'ai') {
+    S.ai.pts.push({ x, y, label: aiRemove ? 0 : 1 }); draw();
+    decode().catch(aiFail); return;
+  }
   const s = seedAt(x, y); S.seeds[k].push(s); rebuildMin(k);
   if (S.seeds[k].length === 1) {           // first tap: start from an automatic threshold
     S.tol[k] = otsu(S.min[k], k === 2 ? S.leaf : null);
@@ -358,6 +394,108 @@ function addSeed(x, y) {
   }
   update(k === 2 ? 'les' : undefined);
 }
+
+// ---------- AI leaf selection (SlimSAM through Transformers.js, runs in the browser) ----------
+const TJS_URL = window.SEVERITY2_TJS_URL || 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+const SAM_ID = 'Xenova/slimsam-77-uniform';
+let SAM = null, aiRemove = false, decoding = false, redecode = false;
+
+function aiStatus(t) { $('aiStatus').textContent = t; $('aiStatus').hidden = !t || S.step !== 1 || S.leafMode !== 'ai'; }
+function aiFail(err) {
+  console.warn(err);
+  aiStatus('The AI model could not be loaded (it needs internet and does not run inside the Claude preview). Use "By color".');
+}
+
+function loadSam() {
+  if (SAM) return SAM;
+  SAM = (async () => {
+    aiStatus('Loading AI model…');
+    const T = await import(TJS_URL);
+    T.env.allowLocalModels = false;
+    const progress_callback = (p) => {
+      if (p.status === 'progress' && p.total > 1e6) aiStatus(`Loading AI model… ${Math.round(p.progress)}% (first time only)`);
+    };
+    let model;
+    const dev = navigator.gpu ? 'webgpu' : 'wasm';
+    try { model = await T.SamModel.from_pretrained(SAM_ID, { device: dev, progress_callback }); }
+    catch (e) {
+      if (dev === 'wasm') throw e;
+      model = await T.SamModel.from_pretrained(SAM_ID, { device: 'wasm', progress_callback });
+    }
+    const processor = await T.AutoProcessor.from_pretrained(SAM_ID);
+    return { T, model, processor };
+  })();
+  SAM.catch(() => { SAM = null; });
+  return SAM;
+}
+
+// Image embedding: computed once per image (the slow part), then each tap is fast.
+async function embed() {
+  const { T, model, processor } = await loadSam();
+  if (S.ai.emb) return;
+  const token = S.ai.token;
+  aiStatus('Analyzing image…');
+  const rgb = new Uint8ClampedArray(S.N * 3);
+  for (let i = 0, j = 0; i < S.N; i++, j += 4) { rgb[i * 3] = S.rgb[j]; rgb[i * 3 + 1] = S.rgb[j + 1]; rgb[i * 3 + 2] = S.rgb[j + 2]; }
+  const inputs = await processor(new T.RawImage(rgb, S.W, S.H, 3));
+  const emb = await model.get_image_embeddings(inputs);
+  if (token !== S.ai.token) return;             // a new image was loaded meanwhile
+  S.ai.inputs = inputs; S.ai.emb = emb;
+  aiStatus(S.ai.pts.length ? '' : 'Ready. Tap the leaf.');
+}
+
+async function decode() {
+  if (decoding) { redecode = true; return; }
+  decoding = true;
+  try {
+    do {
+      redecode = false;
+      if (!S.ai.pts.length) { S.ai.mask = null; update(); continue; }
+      await embed();
+      if (!S.ai.emb) continue;
+      const { T, model, processor } = await loadSam();
+      const token = S.ai.token, pts = S.ai.pts.slice();
+      const rs = S.ai.inputs.reshaped_input_sizes[0];   // [height, width] of the resized image
+      const input_points = new T.Tensor('float32', Float32Array.from(pts.flatMap((p) => [p.x / S.W * rs[1], p.y / S.H * rs[0]])), [1, 1, pts.length, 2]);
+      const input_labels = new T.Tensor('int64', BigInt64Array.from(pts.map((p) => BigInt(p.label))), [1, 1, pts.length]);
+      const out = await model({ ...S.ai.emb, input_points, input_labels });
+      const masks = await processor.post_process_masks(out.pred_masks, S.ai.inputs.original_sizes, S.ai.inputs.reshaped_input_sizes);
+      if (token !== S.ai.token) continue;
+      const sc = out.iou_scores.data, md = masks[0].data;
+      let best = 0; for (let i = 1; i < 3; i++) if (sc[i] > sc[best]) best = i;
+      const m = new Uint8Array(S.N), off = best * S.N;
+      for (let i = 0; i < S.N; i++) m[i] = md[off + i] ? 1 : 0;
+      fillHoles(m); dropSpecks(m);
+      S.ai.mask = m; aiStatus('');
+      update();
+    } while (redecode);
+  } finally { decoding = false; }
+}
+
+// Fill holes inside the leaf (for example lesions the model left out).
+function fillHoles(m) {
+  const N = S.N, W = S.W, out = new Uint8Array(N), starts = [];
+  for (let i = 0; i < N; i++) out[i] = m[i] ? 0 : 1;
+  for (let x = 0; x < W; x++) starts.push(x, N - W + x);
+  for (let y = 0; y < S.H; y++) starts.push(y * W, y * W + W - 1);
+  const outside = flood(out, starts);
+  for (let i = 0; i < N; i++) if (!outside[i]) m[i] = 1;
+}
+
+function setLeafMode(mode) {
+  S.leafMode = mode;
+  $('mColor').setAttribute('aria-pressed', String(mode === 'color'));
+  $('mAI').setAttribute('aria-pressed', String(mode === 'ai'));
+  setStep(1); update();
+  if (mode === 'ai') embed().catch(aiFail);
+}
+$('mColor').onclick = () => setLeafMode('color');
+$('mAI').onclick = () => setLeafMode('ai');
+$('aiSign').onclick = () => {
+  aiRemove = !aiRemove;
+  $('aiSign').setAttribute('aria-pressed', String(aiRemove));
+  $('aiSign').textContent = aiRemove ? 'Tap removes' : 'Tap adds';
+};
 
 // ---------- layout, zoom, pan, taps ----------
 function layout() {
@@ -459,7 +597,8 @@ function save() {
   const now = new Date(), p = (n) => String(n).padStart(2, '0');
   list.push({
     name: S.name, leaf_px: S.leafPx, lesion_px: S.lesPx,
-    sev: 100 * S.lesPx / S.leafPx, bg_threshold: S.tol[1], lesion_threshold: S.tol[2],
+    sev: 100 * S.lesPx / S.leafPx, leaf_method: S.leafMode,
+    bg_threshold: S.leafMode === 'ai' ? '' : S.tol[1], lesion_threshold: S.tol[2],
     time: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}`
   });
   store(); renderList();
@@ -472,8 +611,8 @@ $('list').addEventListener('click', (e) => {
 $('clearList').onclick = () => { list = []; store(); renderList(); };
 $('copy').onclick = async () => {
   const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-  const csv = ['sample,leaf_px,lesion_px,severity_pct,bg_threshold,lesion_threshold,time']
-    .concat(list.map((r) => [q(r.name), r.leaf_px, r.lesion_px, r.sev.toFixed(3), r.bg_threshold, r.lesion_threshold, q(r.time)].join(','))).join('\n');
+  const csv = ['sample,leaf_px,lesion_px,severity_pct,leaf_method,bg_threshold,lesion_threshold,time']
+    .concat(list.map((r) => [q(r.name), r.leaf_px, r.lesion_px, r.sev.toFixed(3), r.leaf_method || 'color', r.bg_threshold, r.lesion_threshold, q(r.time)].join(','))).join('\n');
   try { await navigator.clipboard.writeText(csv); $('copy').textContent = 'Copied'; }
   catch (err) { $('copy').textContent = 'Copy not allowed here'; }
   setTimeout(() => { $('copy').textContent = 'Copy CSV'; }, 1500);
