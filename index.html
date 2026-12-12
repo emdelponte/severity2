@@ -31,14 +31,6 @@ button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px soli
 #splash p{margin:0;color:var(--mute);max-width:30ch}
 #enter{min-width:200px;min-height:52px;font-size:18px;border-radius:999px}
 #splashStatus{font-size:13px;min-height:1.4em}
-#drop{display:flex;flex-direction:column;align-items:center;gap:6px}
-#dropLabel{width:100%;aspect-ratio:3/2;max-height:56vh;border:2px dashed var(--mute);border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;cursor:pointer;color:var(--ink);text-align:center;padding:16px}
-#dropLabel.over,#dropLabel:hover{border-color:var(--leaf);background:light-dark(#eef5ef,#16201a)}
-#dropLabel strong{font:700 24px "Space Grotesk",system-ui,sans-serif}
-#dropLabel span{font-size:14px;color:var(--mute)}
-#dropLabel svg{color:var(--leaf)}
-#file2{position:absolute;width:1px;height:1px;opacity:0}
-#sampleBtn{border:0;background:none;color:var(--mute);text-decoration:underline;min-height:40px;font-size:14px}
 .credit{position:absolute;bottom:max(16px,env(safe-area-inset-bottom,0px));left:0;right:0;font-size:13px;color:var(--mute);letter-spacing:.01em}
 </style>
 <div id="splash" role="dialog" aria-label="SeverityAI">
@@ -65,7 +57,7 @@ button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px soli
 header{display:flex;align-items:center;gap:10px;padding:10px 16px 8px}
 h1{font:700 24px/1.05 "Space Grotesk",system-ui,sans-serif;margin:0;letter-spacing:-.01em;flex:1}
 h1 b{color:var(--leaf)}
-#file{position:absolute;width:1px;height:1px;opacity:0}
+#file,#cam{position:absolute;width:1px;height:1px;opacity:0}
 .main{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:0 16px 16px}
 @media(min-width:900px){.main{grid-template-columns:minmax(0,1fr) 340px;align-items:start}}
 #vp{position:relative;overflow:hidden;touch-action:none;border-radius:16px;background:light-dark(#e6e8e3,#1b1f1c);margin:0 auto;cursor:crosshair}
@@ -104,24 +96,16 @@ td button{min-height:32px;padding:0 8px;border:0;background:none;color:var(--mut
 <div class="app">
 <header>
   <h1>Severity<b>AI</b></h1>
-  <label class="btn primary" for="file" id="upHead" hidden>Upload<input id="file" type="file" accept="image/*"></label>
+  <label class="btn" for="cam">Take photo<input id="cam" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn primary" for="file">Upload<input id="file" type="file" accept="image/*"></label>
 </header>
 <div class="main">
 <section aria-label="Image">
-  <div id="drop">
-    <label for="file2" id="dropLabel">
-      <input id="file2" type="file" accept="image/*">
-      <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <strong>Upload photo</strong>
-      <span>One leaf per photo</span>
-    </label>
-    <button id="sampleBtn" type="button">or try a sample</button>
-  </div>
-  <div id="vp" hidden><div id="stage"><canvas id="base"></canvas><canvas id="ov"></canvas></div><button id="outl" aria-pressed="false" title="Show lesions as outlines">Outline lesions</button><button id="eye" title="Hold to see the original">Hold: original</button></div>
-  <div class="sev" id="sevRow" hidden><strong id="rSev">–</strong></div>
+  <div id="vp"><div id="stage"><canvas id="base"></canvas><canvas id="ov"></canvas></div><button id="outl" aria-pressed="false" title="Show lesions as outlines">Outline lesions</button><button id="eye" title="Hold to see the original">Hold: original</button></div>
+  <div class="sev" id="sevRow"><strong id="rSev">–</strong></div>
 </section>
 
-<section class="panel" aria-label="Controls" id="panel" hidden>
+<section class="panel" aria-label="Controls" id="panel">
   <div class="tabs" role="group" aria-label="Steps">
     <button id="s1" aria-pressed="true">1 Leaf</button>
     <button id="s2" aria-pressed="false">2 Lesions</button>
@@ -198,7 +182,6 @@ function toLab(d, n) {
 
 // ---------- image loading ----------
 function setImage(src, name) {
-  $('drop').hidden = true; $('upHead').hidden = false; $('vp').hidden = false; $('sevRow').hidden = false; $('panel').hidden = false;
   const w0 = src.width, h0 = src.height, k = Math.min(1, MAXDIM / Math.max(w0, h0));
   const W = Math.round(w0 * k), H = Math.round(h0 * k);
   base.width = ov.width = W; base.height = ov.height = H;
@@ -216,7 +199,6 @@ function setImage(src, name) {
 async function loadFile(fl) {
   if (!fl || !/^image\//.test(fl.type)) return;
   $('ins').textContent = 'Loading image…';
-  $('dropLabel').querySelector('strong').textContent = 'Loading…';
   let bmp;
   try { bmp = await createImageBitmap(fl, { imageOrientation: 'from-image' }); }
   catch (err) {
@@ -224,11 +206,7 @@ async function loadFile(fl) {
   }
   setImage(bmp, fl.name.replace(/\.[^.]+$/, ''));
 }
-['file', 'file2'].forEach((id) => $(id).addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; }));
-const dl = $('dropLabel');
-['dragenter', 'dragover'].forEach((ev) => dl.addEventListener(ev, (e) => { e.preventDefault(); dl.classList.add('over'); }));
-['dragleave', 'drop'].forEach((ev) => dl.addEventListener(ev, (e) => { e.preventDefault(); dl.classList.remove('over'); }));
-dl.addEventListener('drop', (e) => loadFile(e.dataTransfer.files[0]));
+['file', 'cam'].forEach((id) => $(id).addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; }));
 
 // ---------- seeds and distances ----------
 function seedAt(x, y) {
@@ -740,11 +718,12 @@ loadSam().then(
   () => splashStatus('AI model unavailable here; selection by color works')
 );
 
-// start with the upload box; the sample opens mid-use (background and one lesion tapped)
-$('sampleBtn').onclick = () => {
-  setImage(sample(), 'sample-leaf');
-  if (S.leafMode === 'color') { addSeed(40, 40); computeLeaf(); setStep(2); addSeed(420, 380); }
-};
+// open mid-use on the sample: background and one lesion already tapped
+setImage(sample(), 'sample-leaf');
+addSeed(40, 40);
+computeLeaf();
+setStep(2);
+addSeed(420, 380);
 }
 </script>
 </body>
