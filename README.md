@@ -1,4 +1,4 @@
-# Severity2
+# SeverityAI
 
 A minimal, phone-first web app to estimate plant disease severity from a leaf image,
 part of the TraineR2 family.
@@ -19,7 +19,7 @@ Severity = lesion pixels ÷ leaf pixels.
 
 Everything runs in the browser: images are never uploaded anywhere. Colors are compared
 in CIELAB with lightness weighted half, and the first tap in each step starts from an
-automatic (Otsu) threshold. Large images are scaled to at most 1600 px on the longest side.
+automatic (Otsu) threshold. Large images are scaled to at most 1200 px on the longest side.
 
 Saved measurements stay in the browser and can be copied as CSV
 (sample, leaf_px, lesion_px, severity_pct, leaf_method, thresholds, time).
