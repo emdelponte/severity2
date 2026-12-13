@@ -457,7 +457,8 @@ function loadSam() {
     const T = await import(TJS_URL);
     T.env.allowLocalModels = false;
     // run the WebAssembly model in a background worker, so the page stays responsive
-    try { T.env.backends.onnx.wasm.proxy = true; } catch (e) { }
+    const useWorker = !/[?&]worker=off\b/.test(location.search);    // ?worker=off: compare without the worker
+    try { T.env.backends.onnx.wasm.proxy = useWorker; } catch (e) { }
     const progress_callback = (p) => {
       if (p.status === 'progress' && p.total > 1e6) {
         aiStatus(`Loading AI model… ${Math.round(p.progress)}% (first time only)`, true);
@@ -481,7 +482,11 @@ function loadSam() {
         SAMdev = 'wasm';
       }
     }
-    if (SAMdev === 'wasm' && T.env.backends?.onnx?.wasm?.proxy) SAMdev = 'wasm, background';
+    if (SAMdev === 'wasm') {
+      const w = T.env.backends?.onnx?.wasm || {};
+      const threads = self.crossOriginIsolated ? (w.numThreads || Math.min(4, Math.ceil((navigator.hardwareConcurrency || 1) / 2))) : 1;
+      SAMdev = `wasm${w.proxy ? ', background' : ''}, ${threads} thread${threads > 1 ? 's' : ''}`;
+    }
     const processor = await T.AutoProcessor.from_pretrained(SAM_ID);
     return { T, model, processor };
   })();
@@ -496,13 +501,16 @@ async function embed() {
   const token = S.ai.token;
   aiStatus('Analyzing image… (once per photo; can take 10–30 s on a phone)', true);
   await repaint();
+  const tA = performance.now();
   const rgb = new Uint8ClampedArray(S.N * 3);
   for (let i = 0, j = 0; i < S.N; i++, j += 4) { rgb[i * 3] = S.rgb[j]; rgb[i * 3 + 1] = S.rgb[j + 1]; rgb[i * 3 + 2] = S.rgb[j + 2]; }
   const inputs = await processor(new T.RawImage(rgb, S.W, S.H, 3));
   const emb = await model.get_image_embeddings(inputs);
   if (token !== S.ai.token) return;             // a new image was loaded meanwhile
   S.ai.inputs = inputs; S.ai.emb = emb;
-  aiStatus(S.ai.pts.length ? 'Selecting…' : 'Ready. Tap the leaf.', S.ai.pts.length > 0);
+  S.ai.analysis = `analysis ${((performance.now() - tA) / 1000).toFixed(1)} s, ${SAMdev}`;
+  console.log('SeverityAI', S.ai.analysis);
+  aiStatus(S.ai.pts.length ? 'Selecting…' : `Ready (${S.ai.analysis}). Tap the leaf.`, S.ai.pts.length > 0);
 }
 
 async function decode() {
@@ -543,7 +551,7 @@ async function decode() {
       fillHoles(m); dropSpecks(m);
       S.ai.mask = m;
       let c = 0; for (let i = 0; i < S.N; i++) c += m[i];
-      aiStatus(`Leaf: ${Math.round(100 * c / S.N)}% of the image (${SAMdev}, ${((performance.now() - t0) / 1000).toFixed(1)} s). Tap again to add parts.`);
+      aiStatus(`Leaf: ${Math.round(100 * c / S.N)}% of the image (selection ${((performance.now() - t0) / 1000).toFixed(1)} s; ${S.ai.analysis}). Tap again to add parts.`);
       update();
     } while (redecode);
   } finally { decoding = false; }
